@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { CODE_ALPHABET, OFFLINE_AFTER_MS } from './constants.js';
-import { MACHINE_STATUS_LABEL, REGISTRATION_CODE_RE, machineStatus, normalizeRegistrationCode } from './machine.js';
+import {
+  CLAIM_STEP_MS,
+  MACHINE_STATUS_LABEL,
+  REGISTRATION_CODE_RE,
+  claimDelayMs,
+  machineClaimOrder,
+  machineStatus,
+  normalizeRegistrationCode,
+} from './machine.js';
 
 describe('machineStatus (§12.7)', () => {
   const now = 1_800_000_000_000;
@@ -90,5 +98,55 @@ describe('kode registrasi', () => {
     for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') {
       expect(REGISTRATION_CODE_RE.test(`${ch.repeat(4)}-${ch.repeat(4)}`), ch).toBe(CODE_ALPHABET.includes(ch));
     }
+  });
+});
+
+describe('prioritas mesin', () => {
+  const now = 1_800_000_000_000;
+  const on = { lastSeenAtMs: now, currentJobIds: [] as string[], concurrency: 1 };
+
+  it('urutan job: online menurut prioritas, lalu sibuk, lalu offline; dicabut tidak ikut', () => {
+    const order = machineClaimOrder(
+      [
+        { id: 'b', ...on, priority: 1 },
+        { id: 'a', ...on, priority: 0 },
+        { id: 'busy', ...on, priority: -1, currentJobIds: ['j'] },
+        { id: 'off', priority: -5, lastSeenAtMs: now - 91_000 },
+        { id: 'rev', ...on, priority: -9, revoked: true },
+      ],
+      now,
+    );
+    expect(order).toEqual(['a', 'b', 'busy', 'off']);
+  });
+
+  it('tanpa prioritas → di belakang yang berprioritas; seri dipecah tanggal daftar lalu id', () => {
+    const order = machineClaimOrder(
+      [
+        { id: 'z', ...on },
+        { id: 'y', ...on, createdAtMs: 5 },
+        { id: 'x', ...on, createdAtMs: 5 },
+        { id: 'p', ...on, priority: 3, createdAtMs: 9 },
+      ],
+      now,
+    );
+    expect(order).toEqual(['p', 'x', 'y', 'z']);
+  });
+
+  it('mesin pertama langsung; mesin ke-r menunggu r × 20 detik sejak job dibuat', () => {
+    const job = { machineOrder: ['a', 'b', 'c'], createdAtMs: now, attempts: 0 };
+    expect(CLAIM_STEP_MS).toBe(20_000);
+    expect(claimDelayMs(job, 'a', now)).toBe(0);
+    expect(claimDelayMs(job, 'b', now)).toBe(20_000);
+    expect(claimDelayMs(job, 'c', now + 5_000)).toBe(35_000);
+    expect(claimDelayMs(job, 'b', now + 20_000)).toBe(0);
+    expect(claimDelayMs(job, 'c', now + 60_000)).toBe(0);
+  });
+
+  it('job lama, mesin di luar daftar, atau job yang sudah dicoba → langsung boleh', () => {
+    expect(claimDelayMs({ createdAtMs: now }, 'b', now)).toBe(0);
+    expect(claimDelayMs({ machineOrder: ['a', 'b'], createdAtMs: now }, 'baru', now)).toBe(0);
+    expect(claimDelayMs({ machineOrder: ['a', 'b'], createdAtMs: now, attempts: 1 }, 'b', now)).toBe(0);
+    expect(claimDelayMs({ machineOrder: ['a', 'b'], createdAtMs: null }, 'b', now)).toBe(0);
+    expect(claimDelayMs({ machineOrder: 'a,b', createdAtMs: now }, 'b', now)).toBe(0);
   });
 });

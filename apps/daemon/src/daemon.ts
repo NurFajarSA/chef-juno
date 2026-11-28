@@ -14,7 +14,7 @@ import {
 import { cleanupOrphanAppRuns } from './jobs/app-verify.js';
 import { withActivity } from './jobs/activity.js';
 import { platform, arch } from 'node:os';
-import type { AgentInfo, JobConfig } from '@chefjuno/shared';
+import { claimDelayMs, type AgentInfo, type JobConfig } from '@chefjuno/shared';
 import { connect, type FbSession } from './fb.js';
 import type { Credentials } from './creds.js';
 import { cfg, DAEMON_VERSION } from './env.js';
@@ -27,6 +27,9 @@ export interface JobDoc extends DocumentData {
   status: string;
   attempts?: number;
   config?: JobConfig;
+  /** urutan mesin menurut prioritas, dipin Functions saat job dibuat */
+  machineOrder?: string[];
+  createdAt?: Timestamp | null;
 }
 
 export type JobHandler = (ctx: JobContext) => Promise<void>;
@@ -108,6 +111,8 @@ export class Daemon {
   private reportedCurrent = false;
   private unsubRelease: (() => void) | null = null;
   private lastQueued: { id: string; job: JobDoc }[] = [];
+  /** job yang sedang ditahan karena giliran mesin yang lebih utama: dicoba lagi saat giliran mesin ini tiba */
+  private deferred = new Map<string, NodeJS.Timeout>();
   readonly log: (msg: string) => void;
 
   constructor(private readonly opts: DaemonOptions) {
@@ -210,6 +215,25 @@ export class Daemon {
     if (!mayClaimType(job.type, { noApp: !!this.opts.noApp, appRunning: !!this.appRunning })) return;
     const agent = this.pickAgent(job);
     if (!agent) return; // mesin hanya meng-claim job yang bisa ia kerjakan
+    // prioritas mesin: beri mesin yang lebih utama kesempatan dulu, lalu coba lagi saat giliran mesin ini tiba
+    const wait = claimDelayMs(
+      { machineOrder: job.machineOrder, createdAtMs: job.createdAt?.toMillis?.() ?? null, attempts: job.attempts },
+      this.machineId,
+      Date.now(),
+      cfg.claimStepMs(),
+    );
+    if (wait > 0) {
+      if (!this.deferred.has(id))
+        this.deferred.set(
+          id,
+          setTimeout(() => {
+            this.deferred.delete(id);
+            const latest = this.lastQueued.find((q) => q.id === id);
+            if (latest) void this.tryClaim(id, latest.job);
+          }, wait + 250),
+        );
+      return;
+    }
     const ref = doc(this.session.db, `jobs/${id}`);
     this.running.add(id);
     if (job.type === 'app-verify') this.appRunning = id;
@@ -387,6 +411,8 @@ export class Daemon {
     this.unsubRelease?.();
     this.unsubRelease = null;
     if (this.timer) clearInterval(this.timer);
+    for (const t of this.deferred.values()) clearTimeout(t);
+    this.deferred.clear();
     this.unsub?.();
     await this.session?.close().catch(() => undefined);
   }

@@ -1,11 +1,11 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { collection, doc, orderBy, query, updateDoc } from 'firebase/firestore';
+import { collection, doc, orderBy, query, updateDoc, writeBatch } from 'firebase/firestore';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatTableModule } from '@angular/material/table';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatTooltip } from '@angular/material/tooltip';
 import { MatSnackBar } from '@angular/material/snack-bar';
-import { machineStatus, MACHINE_STATUS_LABEL, type MachineStatus } from '@chefjuno/shared';
+import { byPriority, machineStatus, MACHINE_STATUS_LABEL, type MachineStatus } from '@chefjuno/shared';
 import { CjPage } from '../ui/page';
 import { CjChip, STATUS_TONE } from '../ui/chip';
 import { CjEmptyState } from '../ui/empty-state';
@@ -34,6 +34,8 @@ interface MachineRow {
   daemonCommit: string;
   update: { status: string; reason: string | null; target: string } | null;
   concurrency: number;
+  priority: number | null;
+  createdAtMs: number | null;
   currentJobIds: string[];
   revoked: boolean;
   agents: AgentChip[];
@@ -62,6 +64,26 @@ interface MachineRow {
         } @else {
           <div class="cj-table-wrap">
             <table mat-table [dataSource]="rows()" data-testid="machines-table">
+              <ng-container matColumnDef="priority">
+                <th mat-header-cell *matHeaderCellDef><span matTooltip="Mesin teratas mendapat job lebih dulu. Mesin berikutnya mengambil alih bila yang di atasnya sibuk, offline, atau tidak bisa mengerjakan job itu.">Prioritas</span></th>
+                <td mat-cell *matCellDef="let m; let i = index">
+                  @if (m.revoked) {
+                    <span class="cj-muted">—</span>
+                  } @else {
+                    <div class="prio" [attr.data-testid]="'priority-' + m.id">
+                      <span class="rank">{{ i + 1 }}</span>
+                      @if (auth.isAdmin()) {
+                        <button matIconButton [disabled]="busy() || i === 0" (click)="move(m, -1)" [attr.aria-label]="'Naikkan prioritas ' + m.name" matTooltip="Naikkan" [attr.data-testid]="'priority-up-' + m.id">
+                          <span class="material-symbols-rounded" aria-hidden="true">arrow_upward</span>
+                        </button>
+                        <button matIconButton [disabled]="busy() || i === activeCount() - 1" (click)="move(m, 1)" [attr.aria-label]="'Turunkan prioritas ' + m.name" matTooltip="Turunkan" [attr.data-testid]="'priority-down-' + m.id">
+                          <span class="material-symbols-rounded" aria-hidden="true">arrow_downward</span>
+                        </button>
+                      }
+                    </div>
+                  }
+                </td>
+              </ng-container>
               <ng-container matColumnDef="name">
                 <th mat-header-cell *matHeaderCellDef>Nama</th>
                 <td mat-cell *matCellDef="let m"><strong>{{ m.name }}</strong><div class="cj-muted small">{{ m.ownerLogin ? '@' + m.ownerLogin : '' }} {{ m.platform }}{{ m.daemonCommit ? ' · ' + m.daemonCommit.slice(0, 7) : '' }}</div>
@@ -121,6 +143,8 @@ interface MachineRow {
     </cj-page>
   `,
   styles: `
+    .prio { display: flex; align-items: center; gap: 2px; white-space: nowrap; }
+    .rank { font: var(--mat-sys-title-small); min-width: 20px; text-align: center; }
     .cap { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
     .stats { margin-bottom: 16px; }
     .big { font: var(--mat-sys-display-small); margin-top: 4px; }
@@ -132,7 +156,7 @@ export class MachinesPage {
   protected readonly auth = inject(AuthService);
   private readonly dialog = inject(MatDialog);
   private readonly snack = inject(MatSnackBar);
-  protected readonly cols = ['name', 'status', 'agents', 'jobs', 'seen', 'actions'];
+  protected readonly cols = ['priority', 'name', 'status', 'agents', 'jobs', 'seen', 'actions'];
   private readonly now = nowSignal(5000);
   protected readonly busy = signal(false);
 
@@ -150,15 +174,21 @@ export class MachinesPage {
         ? { status: String(d['update'].status ?? ''), reason: d['update'].reason ?? null, target: String(d['update'].target ?? '') }
         : null,
       concurrency: d['concurrency'] ?? 1,
+      priority: typeof d['priority'] === 'number' ? d['priority'] : null,
+      createdAtMs: toMs(d['createdAt']),
       currentJobIds: d['currentJobIds'] ?? [],
       revoked: !!d['revoked'],
       agents: Object.entries((d['agents'] ?? {}) as Record<string, Omit<AgentChip, 'name'>>).map(([name, a]) => ({ name, ...a })),
     }),
   );
 
+  /** urut prioritas (mesin dicabut di bawah): urutan ini yang dipin ke job baru */
   protected readonly rows = computed(() =>
-    this.machines().data.map((m) => ({ ...m, status: machineStatus(m, this.now()) })),
+    [...this.machines().data]
+      .sort((a, b) => Number(a.revoked) - Number(b.revoked) || byPriority(a, b))
+      .map((m) => ({ ...m, status: machineStatus(m, this.now()) })),
   );
+  protected readonly activeCount = computed(() => this.rows().filter((m) => !m.revoked).length);
   protected readonly counts = computed(() => {
     const c = { online: 0, busy: 0, offline: 0 };
     for (const r of this.rows()) if (r.status in c) c[r.status as keyof typeof c]++;
@@ -191,6 +221,27 @@ export class MachinesPage {
       this.snack.open(`${m.name} sekarang mengerjakan maksimal ${n} job sekaligus.`, 'Tutup', { duration: 4000 });
     } catch (e) {
       this.snack.open('Gagal mengubah kapasitas: ' + (e as Error).message, 'Tutup');
+    }
+  }
+  /** Geser mesin satu langkah di urutan prioritas; semua mesin aktif ditulis ulang 0..n-1 supaya urutannya pasti. */
+  async move(m: MachineRow, dir: -1 | 1) {
+    const order = this.rows().filter((r) => !r.revoked);
+    const i = order.findIndex((r) => r.id === m.id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    this.busy.set(true);
+    try {
+      const batch = writeBatch(this.fb.db);
+      order.forEach((r, idx) => {
+        if (r.priority !== idx) batch.update(doc(this.fb.db, `machines/${r.id}`), { priority: idx });
+      });
+      await batch.commit();
+      this.snack.open(`${m.name} sekarang prioritas ke-${j + 1}.`, 'Tutup', { duration: 4000 });
+    } catch (e) {
+      this.snack.open('Gagal mengubah prioritas: ' + (e as Error).message, 'Tutup');
+    } finally {
+      this.busy.set(false);
     }
   }
   async revoke(m: MachineRow) {

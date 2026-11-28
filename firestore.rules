@@ -136,7 +136,11 @@ service cloud.firestore {
         // admin mengatur kapasitas job sekaligus (1–4) per mesin
         || (isAdmin() && changed().hasOnly(['concurrency'])
             && request.resource.data.concurrency is int
-            && request.resource.data.concurrency >= 1 && request.resource.data.concurrency <= 4);
+            && request.resource.data.concurrency >= 1 && request.resource.data.concurrency <= 4)
+        // admin mengurutkan prioritas mesin (0 = paling utama) dari halaman Mesin
+        || (isAdmin() && changed().hasOnly(['priority'])
+            && request.resource.data.priority is int
+            && request.resource.data.priority >= 0 && request.resource.data.priority <= 999);
       allow create, delete: if false;
     }
     // rilis daemon: commit main yang harus dipakai semua mesin (ditulis lewat scripts/release-daemon.mjs)

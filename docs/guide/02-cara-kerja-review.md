@@ -72,6 +72,13 @@ jadi satu job tidak pernah dikerjakan dua mesin. Pemeliharaan tiap 5 menit menge
 (maksimal 3 percobaan). Kalau `preferredAgent = Bebas`, mesin memilih agent yang paling lama tidak dipakai supaya beban
 langganan tersebar.
 
+**Prioritas mesin.** Admin mengurutkan mesin di halaman **Mesin** (tombol ↑/↓ di kolom *Prioritas*). Saat job dibuat,
+urutan itu dipin ke job: mesin yang online dan masih punya kapasitas lebih dulu, menurut prioritas, lalu yang sibuk, lalu
+yang offline. Mesin pertama di urutan boleh langsung mengambil job; mesin ke-2 menunggu 20 detik sejak job dibuat, mesin
+ke-3 menunggu 40 detik, dan seterusnya. Jadi mesin utama selalu mendapat kesempatan pertama, tetapi mesin utama yang
+sibuk, mati, atau tidak bisa mengerjakan job itu (mis. uji aplikasi di mesin tanpa emulator) tidak menahan antrean. Job
+yang dikembalikan ke antrean karena lease habis boleh diambil mesin mana saja tanpa menunggu.
+
 ## 4. Review
 
 Daemon menyiapkan konteks:

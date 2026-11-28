@@ -1,5 +1,5 @@
 import { FieldValue, Timestamp, type DocumentReference } from 'firebase-admin/firestore';
-import { DEFAULT_SETTINGS, PROMPT_KEYS, machineStatus, type JobConfig } from '@chefjuno/shared';
+import { DEFAULT_SETTINGS, PROMPT_KEYS, machineClaimOrder, machineStatus, type JobConfig } from '@chefjuno/shared';
 import { db } from './admin.js';
 import { offlineAfterMs } from './params.js';
 import { activeSkillVersions } from './skills.js';
@@ -58,6 +58,30 @@ export async function anyMachineOnline(nowMs = Date.now()): Promise<boolean> {
   });
 }
 
+/**
+ * Urutan mesin untuk job baru (prioritas dari halaman Mesin; yang online & longgar lebih dulu). Daemon memakainya
+ * untuk memberi mesin yang lebih utama kesempatan pertama mengambil job (lihat `claimDelayMs`).
+ */
+export async function machineOrderNow(nowMs = Date.now()): Promise<string[]> {
+  const snap = await db().collection('machines').where('revoked', '==', false).get();
+  return machineClaimOrder(
+    snap.docs.map((d) => {
+      const m = d.data();
+      return {
+        id: d.id,
+        revoked: m.revoked,
+        lastSeenAtMs: m.lastSeenAt?.toMillis?.() ?? null,
+        currentJobIds: Array.isArray(m.currentJobIds) ? m.currentJobIds : [],
+        concurrency: m.concurrency,
+        priority: typeof m.priority === 'number' ? m.priority : null,
+        createdAtMs: m.createdAt?.toMillis?.() ?? null,
+      };
+    }),
+    nowMs,
+    offlineAfterMs(),
+  );
+}
+
 export interface RepoRef {
   id: number;
   fullName: string;
@@ -76,6 +100,7 @@ export async function createJob(
     promptVersions: await activePromptVersions(),
     skillVersions: await activeSkillVersions(),
     config: await jobConfig(),
+    machineOrder: await machineOrderNow(),
     github: {},
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
