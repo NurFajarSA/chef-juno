@@ -46,6 +46,8 @@ describe('alur review end-to-end (emulator + GitHub palsu + fake agent)', () => 
     const job = await h.waitJob((j) => j.type === 'review' && j.status === 'queued');
     expect(job.data.promptVersions).toEqual({ persona: 1, review: 1 });
     expect(job.data.config.maxInlineComments).toBe(10);
+    // urutan prioritas mesin dipin saat job dibuat (belum ada mesin → kosong)
+    expect(job.data.machineOrder).toEqual([]);
     expect(job.data.pr.headSha).toBe(h.repo.headSha);
     expect(h.mock.issueComments.some((c) => c.body.includes('Belum ada mesin reviewer yang online'))).toBe(true);
     expect(h.mock.reactions.some((x) => x.content === 'eyes')).toBe(true);

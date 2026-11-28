@@ -59,3 +59,31 @@ test('halaman Mesin realtime: tambah mesin → kode → daemon login → muncul;
   await expect(page.locator('[data-status="online"]')).toHaveCount(1);
   await expect(page.getByTestId('online-count')).toHaveText('1');
 });
+
+test('admin mengurutkan prioritas mesin: turunkan → urutan tersimpan 0..n-1 dan tampil berurutan', async ({ page }) => {
+  const machine = (name: string, createdAtMs: number) => ({
+    name,
+    ownerUid: 'x',
+    ownerLogin: 'dev2',
+    lastSeenAt: Timestamp.now(),
+    agents: {},
+    concurrency: 1,
+    currentJobIds: [],
+    revoked: false,
+    createdAt: Timestamp.fromMillis(createdAtMs),
+  });
+  await db.doc('machines/m-a').set(machine('Mesin A', 1_000));
+  await db.doc('machines/m-b').set(machine('Mesin B', 2_000));
+  await loginAs(page, 'uid-admin1');
+  await page.goto('/machines');
+  // tanpa prioritas: yang lebih dulu terdaftar di atas
+  await expect(page.getByTestId('priority-m-a')).toContainText('1');
+  await expect(page.getByTestId('priority-m-b')).toContainText('2');
+  await expect(page.getByTestId('priority-up-m-a')).toBeDisabled();
+
+  await page.getByTestId('priority-down-m-a').click();
+  await expect(page.getByTestId('priority-m-b')).toContainText('1');
+  await expect(page.getByTestId('priority-m-a')).toContainText('2');
+  await expect.poll(async () => (await db.doc('machines/m-b').get()).get('priority')).toBe(0);
+  await expect.poll(async () => (await db.doc('machines/m-a').get()).get('priority')).toBe(1);
+});

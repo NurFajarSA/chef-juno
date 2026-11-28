@@ -307,6 +307,20 @@ describe('kapasitas mesin', () => {
   });
 });
 
+describe('prioritas mesin', () => {
+  it('admin boleh mengurutkan prioritas 0–999; nilai aneh, campur field lain, anggota biasa, dan mesin ditolak', async () => {
+    const adminC = clientDb(memberToken('1001', 'admin'));
+    await assertSucceeds(updateDoc(doc(adminC, 'machines/m1'), { priority: 0 }));
+    await assertSucceeds(updateDoc(doc(adminC, 'machines/m1'), { priority: 3 }));
+    await assertFails(updateDoc(doc(adminC, 'machines/m1'), { priority: -1 }));
+    await assertFails(updateDoc(doc(adminC, 'machines/m1'), { priority: 1000 }));
+    await assertFails(updateDoc(doc(adminC, 'machines/m1'), { priority: '1' }));
+    await assertFails(updateDoc(doc(adminC, 'machines/m1'), { priority: 1, revoked: true }));
+    await assertFails(updateDoc(doc(clientDb(memberToken('2002')), 'machines/m1'), { priority: 0 }));
+    await assertFails(updateDoc(doc(clientDb(machineToken('m1')), 'machines/m1'), { priority: 0 }));
+  });
+});
+
 describe('aktivitas agent (jobs/{id}/activity)', () => {
   const act = (o: Record<string, unknown> = {}) => ({
     step: 'lens-correctness',

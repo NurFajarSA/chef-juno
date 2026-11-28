@@ -235,6 +235,80 @@ describe('kapasitas job sekaligus per mesin', () => {
   });
 });
 
+describe('prioritas mesin', () => {
+  const waitUntil = async (fn: () => Promise<boolean>, ms = 15_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await fn()) return;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error('waktu habis');
+  };
+  const queued = (id: string, machineOrder?: string[]) =>
+    db.doc(`jobs/${id}`).set({
+      type: 'review',
+      status: 'queued',
+      attempts: 0,
+      config: { preferredAgent: 'any' },
+      repo: { id: 1, fullName: 'tim/a', installationId: 1 },
+      ...(machineOrder ? { machineOrder } : {}),
+      createdAt: Timestamp.now(),
+    });
+  // job yang belum diambil tidak punya field machineId → null, supaya waitUntil benar-benar menunggu klaim
+  const machineOf = async (id: string) =>
+    ((await db.doc(`jobs/${id}`).get()).get('machineId') as string | undefined) ?? null;
+  const startDaemon = async (c: Credentials, took: string[]) => {
+    const d = new Daemon({
+      creds: c,
+      runners: runners(),
+      log: () => undefined,
+      handler: async (ctx) => {
+        took.push(ctx.id);
+        await db.doc(`jobs/${ctx.id}`).update({ status: 'completed' });
+      },
+    });
+    daemons.push(d);
+    await d.start();
+    return d;
+  };
+
+  it('mesin yang lebih utama mengambil job walau mesin lain lebih dulu melihatnya; mesin utama absen → mesin berikutnya menyusul', async () => {
+    const prev = process.env.CHEFJUNO_CLAIM_STEP_MS;
+    process.env.CHEFJUNO_CLAIM_STEP_MS = '2000';
+    try {
+      const utama = await register();
+      const cadangan = await register();
+      const tookUtama: string[] = [];
+      const tookCadangan: string[] = [];
+      const dCadangan = await startDaemon(cadangan, tookCadangan);
+      const dUtama = await startDaemon(utama, tookUtama);
+
+      // kedua mesin online; urutan job: utama dulu → cadangan menahan diri, utama yang mengambil
+      await queued('p1', [utama.machineId, cadangan.machineId]);
+      await waitUntil(async () => (await machineOf('p1')) !== null);
+      expect(await machineOf('p1')).toBe(utama.machineId);
+      expect(tookCadangan).toEqual([]);
+
+      // mesin utama di urutan tapi tidak menyala → cadangan mengambil setelah gilirannya (≈ 1 × jeda), bukan langsung
+      await dUtama.stop();
+      const t0 = Date.now();
+      await queued('p2', [utama.machineId, cadangan.machineId]);
+      await waitUntil(async () => (await machineOf('p2')) !== null);
+      expect(await machineOf('p2')).toBe(cadangan.machineId);
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(1500);
+
+      // job tanpa urutan (dibuat sebelum fitur ini) tetap langsung diambil
+      await queued('p3');
+      await waitUntil(async () => (await machineOf('p3')) !== null);
+      expect(await machineOf('p3')).toBe(cadangan.machineId);
+      await dCadangan.stop();
+    } finally {
+      if (prev === undefined) delete process.env.CHEFJUNO_CLAIM_STEP_MS;
+      else process.env.CHEFJUNO_CLAIM_STEP_MS = prev;
+    }
+  });
+});
+
 describe('pembaruan mandiri dari rilis daemon', () => {
   const A = 'a'.repeat(40);
   const B = 'b'.repeat(40);
