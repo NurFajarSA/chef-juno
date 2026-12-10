@@ -12,7 +12,6 @@ import {
   formatSummaryComment,
   isSuppressed,
   mapToDiff,
-  parseUnifiedDiff,
   selectPostable,
   sortFindings,
   type ReviewFinding,
@@ -22,6 +21,7 @@ import { db } from './admin.js';
 import { DASHBOARD_URL } from './params.js';
 import { gateVerdict, setCommitStatus } from './status.js';
 import { createJob } from './jobs.js';
+import { loadPrDiffFiles } from './pr-diff.js';
 
 /**
  * Status temuan review sebelumnya di PR yang sama: "masih ada" bila review ini menemukan masalah di file yang sama dan baris
@@ -134,15 +134,8 @@ export async function postReview(ref: DocumentReference, job: Job, gh?: GH) {
   }
 
   // Petakan ke baris diff (RIGHT)
-  const diff = (
-    await octo.request('GET /repos/{owner}/{repo}/pulls/{pull_number}', {
-      owner,
-      repo,
-      pull_number: prNumber,
-      mediaType: { format: 'diff' },
-    })
-  ).data as unknown as string;
-  const files = parseUnifiedDiff(String(diff));
+  const { files, note: diffNote } = await loadPrDiffFiles(octo, owner, repo, prNumber);
+  if (diffNote) notes.push(diffNote);
   const sorted = sortFindings(kept);
   const inline: { f: ReviewFinding; id: string; loc: { path: string; line: number; startLine: number | null } }[] = [];
   const other: ReviewFinding[] = [];
