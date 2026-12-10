@@ -27,6 +27,10 @@ export class GithubMock {
     this.denyStatuses = false;
     /** simulasi GitHub gangguan: tulis ke repo dibalas 502 — true = semua, RegExp = path yang cocok saja */
     this.outage = false;
+    /** simulasi diff PR di atas 20.000 baris: GET pulls/N berformat diff dibalas 406 too_large */
+    this.diffTooLarge = false;
+    /** simulasi endpoint daftar file PR gagal (502) */
+    this.filesFail = false;
   }
 
   id() {
@@ -192,8 +196,39 @@ export class GithubMock {
       const repo = repoOf(m[1], m[2]);
       const pr = repo.prs.get(Number(m[3]));
       if (!pr) return { status: 404, json: { message: 'Not Found' } };
-      if (String(headers.accept ?? '').includes('diff')) return { raw: this.diffFor(repo, pr.baseSha, pr.headSha), type: 'text/x-diff' };
+      if (String(headers.accept ?? '').includes('diff')) {
+        if (this.diffTooLarge)
+          return {
+            status: 406,
+            json: {
+              message: 'Sorry, the diff exceeded the maximum number of lines (20000)',
+              errors: [{ resource: 'PullRequest', field: 'diff', code: 'too_large' }],
+            },
+          };
+        return { raw: this.diffFor(repo, pr.baseSha, pr.headSha), type: 'text/x-diff' };
+      }
       return { json: this.prJson(repo, pr) };
+    }
+    if ((m = /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/files$/.exec(path)) && method === 'GET') {
+      if (this.filesFail) return { status: 502, json: { message: 'Server Error' } };
+      const repo = repoOf(m[1], m[2]);
+      const pr = repo.prs.get(Number(m[3]));
+      if (!pr) return { status: 404, json: { message: 'Not Found' } };
+      const sections = this.diffFor(repo, pr.baseSha, pr.headSha).split(/^diff --git /m).filter(Boolean);
+      const all = sections.map((sec) => {
+        const lines = sec.split('\n');
+        const [, a, b] = /^a\/(.+) b\/(.+)$/.exec(lines[0]) ?? [];
+        const at = lines.findIndex((l) => l.startsWith('@@'));
+        return {
+          filename: b,
+          status: sec.includes('\nnew file mode') ? 'added' : sec.includes('\ndeleted file mode') ? 'removed' : a !== b ? 'renamed' : 'modified',
+          ...(a !== b ? { previous_filename: a } : {}),
+          ...(at >= 0 ? { patch: lines.slice(at).join('\n').replace(/\n$/, '') } : {}),
+        };
+      });
+      const perPage = Number(qs.get('per_page') ?? 30);
+      const page = Number(qs.get('page') ?? 1);
+      return { json: all.slice((page - 1) * perPage, page * perPage) };
     }
     if ((m = /^\/repos\/([^/]+)\/([^/]+)\/compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/.exec(path)) && method === 'GET') {
       const repo = repoOf(m[1], m[2]);

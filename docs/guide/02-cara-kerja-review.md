@@ -121,6 +121,9 @@ flowchart LR
   sudah dibalas atau diberi reaksi (diskusi & bahan belajar tim tetap ada). Komentar tidak menumpuk.
 - **Ringkasan sticky:** satu komentar ringkasan per PR yang diperbarui setiap review ulang: skor, verdict, jumlah temuan
   per tingkat, dampak dari code map, pelajaran untuk penulis, dan catatan bila ada temuan yang ditahan/di-suppress.
+- **PR dengan diff sangat besar:** GitHub menolak diff di atas 20.000 baris. Chef Juno lalu memetakan baris dari daftar file PR
+  (file biner atau terlalu besar tanpa patch tidak punya baris, jadi temuannya masuk *Temuan lain*). Kalau daftar file juga
+  gagal diambil, ringkasan tetap diposting dengan semua temuan di *Temuan lain* dan sebuah catatan.
 - **Review sebagian:** kalau agent melapor `incomplete` atau diff terpotong, skor dibatasi maksimal 3, ringkasan diberi
   label ⚠️ *Review sebagian*, dan PR tidak pernah berstatus *Siap merge* di dashboard.
 

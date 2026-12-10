@@ -21,6 +21,8 @@ export declare class GithubMock {
   statuses: { id: number; repo: string; sha: string; state: string; context: string; description: string; target_url: string | null }[];
   denyStatuses: boolean;
   outage: boolean | RegExp;
+  diffTooLarge: boolean;
+  filesFail: boolean;
   reset(): void;
   addRepo(r: { fullName: string; id: number; bare: string; defaultBranch?: string; installationId?: number }): void;
   addPr(fullName: string, pr: MockPr): void;
