@@ -215,7 +215,7 @@ export class Daemon {
       q,
       (snap) => {
         this.lastQueued = snap.docs.map((d) => ({ id: d.id, job: d.data() as JobDoc }));
-        for (const d of this.lastQueued) void this.tryClaim(d.id, d.job);
+        for (const d of this.lastQueued) this.kick(d.id, d.job);
       },
       (err) => this.log(`listener error: ${err.message}`),
     );
@@ -257,7 +257,7 @@ export class Daemon {
           setTimeout(() => {
             this.deferred.delete(id);
             const latest = this.lastQueued.find((q) => q.id === id);
-            if (latest) void this.tryClaim(id, latest.job);
+            if (latest) this.kick(id, latest.job);
           }, wait + 250),
         );
       return;
@@ -428,8 +428,15 @@ export class Daemon {
   }
 
   /** Coba ambil lagi job antre yang terakhir terlihat. */
+  /** Coba ambil job tanpa menunggu; error (mis. mesin dihentikan di tengah claim) dicatat, tidak jadi unhandled rejection. */
+  private kick(id: string, job: JobDoc) {
+    this.tryClaim(id, job).catch((e: Error) => {
+      if (!this.stopped) this.log(`gagal mengambil job ${id}: ${e.message}`);
+    });
+  }
+
   rescan() {
-    for (const d of this.lastQueued) void this.tryClaim(d.id, d.job);
+    for (const d of this.lastQueued) this.kick(d.id, d.job);
   }
 
   async stop() {
