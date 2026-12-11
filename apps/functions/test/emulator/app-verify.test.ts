@@ -60,6 +60,9 @@ describe('uji aplikasi', () => {
       await h.comment('lapor @chefjuno');
       const app = await h.waitJob((j) => j.type === 'app-verify' && j.status === 'posted', 120_000);
       const parent = (await h.db.doc(`jobs/${app.data.parentJobId}`).get()).data()!;
+      // uji aplikasi mewarisi peminta review → mesin pribadi peminta yang mengerjakannya
+      expect(app.data.requesterId).toBe(parent.requesterId);
+      expect(parent.requesterId).toMatch(/^\d+$/);
       expect(parent.result.meta.appVerification).toMatchObject({ ran: false, notApplicable: true });
       // bukan "belum teruji" (error): status commit mengikuti verdict review kode
       expect(parent.result.appGate.state).not.toBe('error');

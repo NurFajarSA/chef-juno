@@ -225,6 +225,7 @@ async function handleIssueComment(p: Payload, delivery: string): Promise<string>
       htmlUrl: pr.html_url,
       draft: !!pr.draft,
     },
+    requesterId: String(comment.user.id),
     trigger: {
       commentId: comment.id,
       commentUrl: comment.html_url ?? null,
@@ -240,7 +241,7 @@ async function handleIssueComment(p: Payload, delivery: string): Promise<string>
     // `lapor @chefjuno dalam|standar ...` → mode dipaksa untuk job ini; selain itu mengikuti setting (default: otomatis)
     ...(parseReviewMode(cmd.instruction).mode ? { reviewMode: parseReviewMode(cmd.instruction).mode } : {}),
   });
-  if (!(await anyMachineOnline())) {
+  if (!(await anyMachineOnline(String(comment.user.id)))) {
     await gh.request('POST /repos/{owner}/{repo}/issues/{issue_number}/comments', {
       owner,
       repo: name,

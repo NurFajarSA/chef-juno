@@ -321,6 +321,47 @@ describe('prioritas mesin', () => {
   });
 });
 
+describe('mesin pribadi', () => {
+  const lease = () => Timestamp.fromMillis(now() + 10 * 60_000);
+  const claim = { status: 'claimed', machineId: 'mp', attempts: 1, leaseExpiresAt: lease() };
+  beforeEach(async () => {
+    await db.doc('machines/mp').set({
+      name: 'MP',
+      ownerUid: 'u2002',
+      personalFor: '2002',
+      revoked: false,
+      concurrency: 1,
+      currentJobIds: [],
+    });
+    await db
+      .doc('jobs/qMine')
+      .set({ type: 'review', status: 'queued', attempts: 0, requesterId: '2002', repo: { id: 42 } });
+    await db
+      .doc('jobs/qOther')
+      .set({ type: 'review', status: 'queued', attempts: 0, requesterId: '3003', repo: { id: 42 } });
+  });
+
+  it('mesin pribadi hanya boleh claim job yang diminta pemiliknya', async () => {
+    const c = clientDb(machineToken('mp'));
+    await assertSucceeds(updateDoc(doc(c, 'jobs/qMine'), { ...claim, leaseExpiresAt: lease() }));
+    await assertFails(updateDoc(doc(c, 'jobs/qOther'), { ...claim, leaseExpiresAt: lease() }));
+    // job tanpa peminta (indeks, rapor, job lama) bukan untuk mesin pribadi
+    await assertFails(updateDoc(doc(c, 'jobs/q1'), { ...claim, leaseExpiresAt: lease() }));
+  });
+
+  it('mesin bersama tetap boleh claim job siapa pun', async () => {
+    const c = clientDb(machineToken('m1'));
+    await assertSucceeds(updateDoc(doc(c, 'jobs/qOther'), { ...claim, machineId: 'm1', leaseExpiresAt: lease() }));
+  });
+
+  it('personalFor tidak bisa diubah klien: mesin sendiri, pemilik, maupun admin', async () => {
+    await assertFails(updateDoc(doc(clientDb(machineToken('mp')), 'machines/mp'), { personalFor: null }));
+    await assertFails(updateDoc(doc(clientDb(machineToken('m1')), 'machines/m1'), { personalFor: '1001' }));
+    await assertFails(updateDoc(doc(clientDb(memberToken('2002')), 'machines/mp'), { personalFor: null }));
+    await assertFails(updateDoc(doc(clientDb(memberToken('1001', 'admin')), 'machines/m1'), { personalFor: '1001' }));
+  });
+});
+
 describe('aktivitas agent (jobs/{id}/activity)', () => {
   const act = (o: Record<string, unknown> = {}) => ({
     step: 'lens-correctness',

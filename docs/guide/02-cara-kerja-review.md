@@ -79,6 +79,16 @@ ke-3 menunggu 40 detik, dan seterusnya. Jadi mesin utama selalu mendapat kesempa
 sibuk, mati, atau tidak bisa mengerjakan job itu (mis. uji aplikasi di mesin tanpa emulator) tidak menahan antrean. Job
 yang dikembalikan ke antrean karena lease habis boleh diambil mesin mana saja tanpa menunggu.
 
+**Mesin pribadi.** Pemilik mesin (atau admin) bisa menjadikan mesinnya *pribadi* lewat tombol gembok di halaman
+**Mesin**. Mesin pribadi hanya mengerjakan review yang diminta pemiliknya (orang yang menulis `lapor @chefjuno`,
+dicocokkan lewat id akun GitHub) beserta uji aplikasi lanjutannya. Job orang lain, juga job tanpa peminta (indeks kode,
+rapor, umpan balik), dibiarkan untuk mesin bersama; aturan ini dijaga juga oleh security rules, bukan hanya oleh daemon.
+Job milik pemilik mesin pribadi diberikan ke mesin pribadinya lebih dulu: selama mesin itu online atau sibuk saat job
+dibuat, mesin bersama menunggu 3 menit sebelum ikut mengambil. Kalau mesin pribadinya offline, job langsung masuk urutan
+mesin bersama seperti biasa, jadi review tidak pernah macet. Mesin yang tidak dijadikan pribadi tetap bekerja seperti
+sebelumnya, dan balasan "belum ada mesin online" hanya menghitung mesin yang boleh mengerjakan job itu. Perubahan
+berlaku langsung tanpa restart mesin.
+
 ## 4. Review
 
 Daemon menyiapkan konteks:

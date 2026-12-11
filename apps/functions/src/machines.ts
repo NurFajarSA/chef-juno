@@ -158,3 +158,43 @@ export const revokeMachine = onCall(async (req) => {
   await audit('machine.revoke', me.uid, id);
   return { ok: true };
 });
+
+/**
+ * Mesin pribadi: hanya pemilik mesin (atau admin) yang boleh menyalakan/mematikan. Saat menyala, mesin hanya mengambil
+ * job dari `lapor @chefjuno` yang ditulis pemiliknya (id user GitHub, bukan login — login bisa diganti), dan job pemilik
+ * diberikan ke mesin itu lebih dulu. Dijaga juga oleh firestore.rules saat claim.
+ */
+export async function setPersonal(
+  me: { uid: string; role: 'admin' | 'member' },
+  machineId: string,
+  personal: boolean,
+): Promise<{ personalFor: string | null }> {
+  const ref = db().doc(`machines/${machineId}`);
+  const m = await ref.get();
+  if (!machineId || !m.exists) throw new HttpsError('not-found', 'Mesin tidak ditemukan.');
+  if (m.get('revoked')) throw new HttpsError('failed-precondition', 'Mesin sudah dicabut.');
+  const ownerUid = String(m.get('ownerUid') ?? '');
+  if (me.uid !== ownerUid && me.role !== 'admin')
+    throw new HttpsError('permission-denied', 'Hanya pemilik mesin atau admin yang bisa mengubahnya.');
+  let personalFor: string | null = null;
+  if (personal) {
+    const owner = ownerUid ? await db().doc(`users/${ownerUid}`).get() : null;
+    const gh = owner?.get('githubUserId');
+    if (typeof gh !== 'string' || !gh)
+      throw new HttpsError(
+        'failed-precondition',
+        'Akun GitHub pemilik mesin tidak dikenal. Pemilik perlu masuk ke dashboard dulu.',
+      );
+    personalFor = gh;
+  }
+  await ref.update({ personalFor });
+  await audit(personal ? 'machine.personal.on' : 'machine.personal.off', me.uid, machineId, { personalFor });
+  return { personalFor };
+}
+
+export const setMachinePersonal = onCall(async (req) => {
+  const me = await requireMember(req);
+  const d = (req.data ?? {}) as { machineId?: unknown; personal?: unknown };
+  if (typeof d.personal !== 'boolean') throw new HttpsError('invalid-argument', 'personal harus true/false.');
+  return setPersonal(me, String(d.machineId ?? ''), d.personal);
+});

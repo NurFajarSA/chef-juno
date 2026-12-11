@@ -14,7 +14,7 @@ import {
 import { cleanupOrphanAppRuns } from './jobs/app-verify.js';
 import { withActivity } from './jobs/activity.js';
 import { platform, arch } from 'node:os';
-import { claimDelayMs, type AgentInfo, type JobConfig } from '@chefjuno/shared';
+import { claimDelayMs, machineMayTakeJob, type AgentInfo, type JobConfig } from '@chefjuno/shared';
 import { connect, type FbSession } from './fb.js';
 import type { Credentials } from './creds.js';
 import { cfg, DAEMON_VERSION } from './env.js';
@@ -29,10 +29,19 @@ export interface JobDoc extends DocumentData {
   config?: JobConfig;
   /** urutan mesin menurut prioritas, dipin Functions saat job dibuat */
   machineOrder?: string[];
+  /** id user GitHub peminta; mesin pribadi hanya mengambil job pemiliknya */
+  requesterId?: string | null;
+  /** mesin pribadi peminta yang hidup saat job dibuat (kesempatan pertama) dan jeda untuk mesin lain */
+  ownerMachines?: string[];
+  ownerHoldMs?: number;
   createdAt?: Timestamp | null;
 }
 
 export type JobHandler = (ctx: JobContext) => Promise<void>;
+
+function personalForOf(v: unknown): string | null {
+  return typeof v === 'string' && v ? v : null;
+}
 
 /** Kapasitas job sekaligus per mesin: 1–4 (default 1). */
 export const MAX_CONCURRENCY = 4;
@@ -98,6 +107,8 @@ export class Daemon {
   private appRunning: string | null = null;
   private unsubMachine: (() => void) | null = null;
   private concurrency = 1;
+  /** mesin pribadi: id user GitHub pemiliknya (diatur dari dashboard, berlaku tanpa restart); null = mesin bersama */
+  private personalFor: string | null = null;
   private stopped = false;
   /** Jeda sementara pengambilan job (dipakai demo untuk menahan job tetap antre). */
   paused = false;
@@ -144,10 +155,19 @@ export class Daemon {
     this.session = await connect(this.opts.creds);
     const m = await getDoc(doc(this.session.db, `machines/${this.machineId}`));
     this.concurrency = clampConcurrency(m.get('concurrency'));
+    this.personalFor = personalForOf(m.get('personalFor'));
     // kapasitas bisa diubah admin dari dashboard kapan saja → berlaku tanpa restart
     this.unsubMachine = onSnapshot(
       doc(this.session.db, `machines/${this.machineId}`),
       (s) => {
+        const personal = personalForOf(s.get('personalFor'));
+        if (personal !== this.personalFor) {
+          this.personalFor = personal;
+          this.log(
+            personal ? 'mesin pribadi: hanya mengambil job pemiliknya' : 'mesin bersama: mengambil job siapa pun',
+          );
+          this.rescan();
+        }
         const next = clampConcurrency(s.get('concurrency'));
         if (next === this.concurrency) return;
         const more = next > this.concurrency;
@@ -213,11 +233,19 @@ export class Daemon {
     if (this.stopped || this.paused || this.draining || this.running.has(id) || this.running.size >= this.concurrency)
       return;
     if (!mayClaimType(job.type, { noApp: !!this.opts.noApp, appRunning: !!this.appRunning })) return;
+    // mesin pribadi melewati job orang lain (firestore.rules juga menolaknya)
+    if (!machineMayTakeJob({ personalFor: this.personalFor }, job)) return;
     const agent = this.pickAgent(job);
     if (!agent) return; // mesin hanya meng-claim job yang bisa ia kerjakan
     // prioritas mesin: beri mesin yang lebih utama kesempatan dulu, lalu coba lagi saat giliran mesin ini tiba
     const wait = claimDelayMs(
-      { machineOrder: job.machineOrder, createdAtMs: job.createdAt?.toMillis?.() ?? null, attempts: job.attempts },
+      {
+        machineOrder: job.machineOrder,
+        createdAtMs: job.createdAt?.toMillis?.() ?? null,
+        attempts: job.attempts,
+        ownerMachines: job.ownerMachines,
+        ownerHoldMs: job.ownerHoldMs,
+      },
       this.machineId,
       Date.now(),
       cfg.claimStepMs(),

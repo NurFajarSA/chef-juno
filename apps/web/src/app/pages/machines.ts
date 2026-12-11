@@ -28,6 +28,9 @@ interface MachineRow {
   id: string;
   name: string;
   ownerLogin: string;
+  ownerUid: string;
+  /** mesin pribadi: id user GitHub pemiliknya; null = mesin bersama */
+  personalFor: string | null;
   lastSeenAtMs: number | null;
   platform: string;
   daemonVersion: string;
@@ -86,7 +89,9 @@ interface MachineRow {
               </ng-container>
               <ng-container matColumnDef="name">
                 <th mat-header-cell *matHeaderCellDef>Nama</th>
-                <td mat-cell *matCellDef="let m"><strong>{{ m.name }}</strong><div class="cj-muted small">{{ m.ownerLogin ? '@' + m.ownerLogin : '' }} {{ m.platform }}{{ m.daemonCommit ? ' · ' + m.daemonCommit.slice(0, 7) : '' }}</div>
+                <td mat-cell *matCellDef="let m"><strong>{{ m.name }}</strong>
+                  @if (m.personalFor && !m.revoked) {<cj-chip tone="primary" class="personal" [attr.data-testid]="'personal-' + m.id" [matTooltip]="'Hanya mengerjakan review yang diminta ' + (m.ownerLogin ? '@' + m.ownerLogin : 'pemiliknya')">Pribadi</cj-chip>}
+                  <div class="cj-muted small">{{ m.ownerLogin ? '@' + m.ownerLogin : '' }} {{ m.platform }}{{ m.daemonCommit ? ' · ' + m.daemonCommit.slice(0, 7) : '' }}</div>
                   @if (updateLabel(m); as u) {<div class="small" [class.cj-muted]="!u.warn" [attr.data-testid]="'machine-update-' + m.id" [title]="m.update?.reason ?? ''">{{ u.text }}</div>}</td>
               </ng-container>
               <ng-container matColumnDef="status">
@@ -127,6 +132,11 @@ interface MachineRow {
               <ng-container matColumnDef="actions">
                 <th mat-header-cell *matHeaderCellDef><span class="cdk-visually-hidden">Aksi</span></th>
                 <td mat-cell *matCellDef="let m">
+                  @if (canTogglePersonal(m)) {
+                    <button matIconButton [disabled]="busy()" (click)="togglePersonal(m)" [attr.aria-label]="(m.personalFor ? 'Jadikan mesin bersama ' : 'Jadikan mesin pribadi ') + m.name" [matTooltip]="m.personalFor ? 'Jadikan mesin bersama: mengerjakan review siapa pun' : 'Jadikan mesin pribadi: hanya mengerjakan review yang diminta pemiliknya'" [attr.data-testid]="'personal-toggle-' + m.id">
+                      <span class="material-symbols-rounded" aria-hidden="true">{{ m.personalFor ? 'lock' : 'lock_open' }}</span>
+                    </button>
+                  }
                   @if (auth.isAdmin() && !m.revoked) {
                     <button matIconButton (click)="revoke(m)" [attr.aria-label]="'Cabut ' + m.name" matTooltip="Cabut mesin">
                       <span class="material-symbols-rounded" aria-hidden="true">block</span>
@@ -149,6 +159,7 @@ interface MachineRow {
     .stats { margin-bottom: 16px; }
     .big { font: var(--mat-sys-display-small); margin-top: 4px; }
     .small { font: var(--mat-sys-body-small); }
+    .personal { margin-left: 8px; vertical-align: middle; }
   `,
 })
 export class MachinesPage {
@@ -166,6 +177,8 @@ export class MachinesPage {
       id,
       name: d['name'] ?? id,
       ownerLogin: d['ownerLogin'] ?? '',
+      ownerUid: String(d['ownerUid'] ?? ''),
+      personalFor: typeof d['personalFor'] === 'string' && d['personalFor'] ? d['personalFor'] : null,
       lastSeenAtMs: toMs(d['lastSeenAt']),
       platform: d['platform'] ?? '',
       daemonVersion: d['daemonVersion'] ?? '',
@@ -240,6 +253,30 @@ export class MachinesPage {
       this.snack.open(`${m.name} sekarang prioritas ke-${j + 1}.`, 'Tutup', { duration: 4000 });
     } catch (e) {
       this.snack.open('Gagal mengubah prioritas: ' + (e as Error).message, 'Tutup');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+  /** Mesin pribadi diatur pemiliknya sendiri (atau admin). */
+  protected canTogglePersonal(m: MachineRow): boolean {
+    if (m.revoked) return false;
+    return this.auth.isAdmin() || (!!m.ownerUid && m.ownerUid === this.auth.user()?.uid);
+  }
+  async togglePersonal(m: MachineRow) {
+    const personal = !m.personalFor;
+    const owner = m.ownerLogin ? '@' + m.ownerLogin : 'pemiliknya';
+    this.busy.set(true);
+    try {
+      await this.fb.call<{ machineId: string; personal: boolean }, unknown>('setMachinePersonal')({ machineId: m.id, personal });
+      this.snack.open(
+        personal
+          ? `${m.name} sekarang mesin pribadi: hanya mengerjakan review yang diminta ${owner}.`
+          : `${m.name} sekarang mesin bersama: mengerjakan review siapa pun.`,
+        'Tutup',
+        { duration: 5000 },
+      );
+    } catch (e) {
+      this.snack.open('Gagal mengubah mesin pribadi: ' + (e as Error).message, 'Tutup');
     } finally {
       this.busy.set(false);
     }

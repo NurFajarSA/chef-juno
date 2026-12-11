@@ -42,6 +42,8 @@ export interface MachineForOrder extends MachineLike {
   priority?: number | null;
   /** epoch ms, pemecah seri (yang lebih dulu terdaftar lebih utama) */
   createdAtMs?: number | null;
+  /** mesin pribadi: id user GitHub pemiliknya; hanya mengerjakan job yang diminta orang itu. Kosong = mesin bersama */
+  personalFor?: string | null;
 }
 
 /** Urutkan mesin menurut prioritas dashboard (kecil dulu), lalu yang lebih dulu terdaftar, lalu id. */
@@ -80,14 +82,79 @@ export function machineClaimOrder(
  * (lease habis) → langsung boleh.
  */
 export function claimDelayMs(
-  job: { machineOrder?: unknown; createdAtMs?: number | null; attempts?: number },
+  job: {
+    machineOrder?: unknown;
+    createdAtMs?: number | null;
+    attempts?: number;
+    ownerMachines?: unknown;
+    ownerHoldMs?: unknown;
+  },
   machineId: string,
   nowMs: number,
   stepMs = CLAIM_STEP_MS,
 ): number {
   const order = Array.isArray(job.machineOrder) ? job.machineOrder : null;
   if (!order || (job.attempts ?? 0) > 0 || job.createdAtMs == null) return 0;
+  // mesin pribadi peminta yang hidup saat job dibuat ada di depan urutan; mesin lain menunggu ownerHoldMs dulu
+  const owners = Array.isArray(job.ownerMachines) ? job.ownerMachines : [];
+  const hold = owners.length && typeof job.ownerHoldMs === 'number' ? Math.max(0, job.ownerHoldMs) : 0;
   const r = order.indexOf(machineId);
-  if (r <= 0) return 0;
-  return Math.max(0, job.createdAtMs + r * stepMs - nowMs);
+  const isOwner = owners.includes(machineId);
+  const base = isOwner ? 0 : hold;
+  const rank = r < 0 ? 0 : isOwner ? r : Math.max(0, r - owners.length);
+  const delay = base + rank * stepMs;
+  if (delay <= 0) return 0;
+  return Math.max(0, job.createdAtMs + delay - nowMs);
+}
+
+/** Berapa lama mesin bersama menahan diri untuk job yang peminta-nya punya mesin pribadi yang hidup. */
+export const PERSONAL_HOLD_MS = 3 * 60_000;
+
+/**
+ * Mesin pribadi hanya mengerjakan job yang diminta pemiliknya (`requesterId` = id user GitHub). Mesin bersama
+ * mengerjakan semua job. Job tanpa peminta (indeks, rapor, umpan balik, job lama) hanya untuk mesin bersama.
+ * Aturan yang sama dijaga `firestore.rules` saat claim.
+ */
+export function machineMayTakeJob(machine: { personalFor?: string | null }, job: { requesterId?: unknown }): boolean {
+  const owner = machine.personalFor;
+  if (owner == null || owner === '') return true;
+  return typeof job.requesterId === 'string' && job.requesterId === owner;
+}
+
+export interface JobRouting {
+  machineOrder: string[];
+  /** mesin pribadi peminta yang online/sibuk saat job dibuat: mendapat kesempatan pertama */
+  ownerMachines: string[];
+  /** jeda tambahan untuk mesin lain selama mesin pribadi peminta masih hidup (0 = tanpa jeda) */
+  ownerHoldMs: number;
+}
+
+/**
+ * Rute job baru: mesin pribadi milik peminta yang hidup di depan (menurut prioritas), lalu mesin bersama dengan urutan
+ * biasa. Mesin pribadi orang lain tidak ikut. Bila peminta tidak punya mesin pribadi yang hidup, tidak ada jeda tambahan
+ * — job langsung jatuh ke mesin bersama seperti biasa.
+ */
+export function jobRouting(
+  machines: MachineForOrder[],
+  requesterId: string | null,
+  nowMs: number,
+  offlineAfterMs = OFFLINE_AFTER_MS,
+  holdMs = PERSONAL_HOLD_MS,
+): JobRouting {
+  const job = { requesterId: requesterId ?? undefined };
+  const mine = machines.filter((m) => m.personalFor && machineMayTakeJob(m, job));
+  const shared = machines.filter((m) => !m.personalFor);
+  const ownerMachines = machineClaimOrder(mine, nowMs, offlineAfterMs).filter((id) => {
+    const st = machineStatus(
+      mine.find((m) => m.id === id)!,
+      nowMs,
+      offlineAfterMs,
+    );
+    return st === 'online' || st === 'busy';
+  });
+  return {
+    machineOrder: [...ownerMachines, ...machineClaimOrder(shared, nowMs, offlineAfterMs)],
+    ownerMachines,
+    ownerHoldMs: ownerMachines.length ? holdMs : 0,
+  };
 }

@@ -1,7 +1,13 @@
 import './global.js';
 
 export { syncMembership, upsertMember, removeMember } from './membership.js';
-export { createMachineRegistration, exchangeMachineCode, mintMachineToken, revokeMachine } from './machines.js';
+export {
+  createMachineRegistration,
+  exchangeMachineCode,
+  mintMachineToken,
+  revokeMachine,
+  setMachinePersonal,
+} from './machines.js';
 export { githubWebhook } from './webhook.js';
 export { onJobCompleted, getJobRepoAccess, maintenance } from './dispatch.js';
 export { requestReindex, setIndexBranch } from './indexing.js';
