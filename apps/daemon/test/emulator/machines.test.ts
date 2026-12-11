@@ -410,6 +410,9 @@ describe('mesin pribadi', () => {
     await queued('punyaku', { requesterId: '2002', ...route, ownerHoldMs: 60_000 });
     await waitUntil(async () => (await machineOf('punyaku')) !== null);
     expect(await machineOf('punyaku')).toBe(pribadi.machineId);
+    // tunggu handler selesai dulu supaya mesin tidak dihentikan di tengah claim (status setelah `completed` bisa diubah
+    // trigger onJobCompleted di emulator, jadi cukup pastikan sudah lewat tahap claim)
+    await waitUntil(async () => !['queued', 'claimed'].includes((await db.doc('jobs/punyaku').get()).get('status')));
 
     // mesin pribadi mati → mesin bersama mengambil job pemilik setelah jeda, bukan langsung
     await dPribadi.stop();
