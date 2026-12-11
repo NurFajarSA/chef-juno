@@ -309,6 +309,135 @@ describe('prioritas mesin', () => {
   });
 });
 
+describe('mesin pribadi', () => {
+  const waitUntil = async (fn: () => Promise<boolean>, ms = 15_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await fn()) return;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error('waktu habis');
+  };
+  const queued = (id: string, extra: Record<string, unknown> = {}) =>
+    db.doc(`jobs/${id}`).set({
+      type: 'review',
+      status: 'queued',
+      attempts: 0,
+      config: { preferredAgent: 'any' },
+      repo: { id: 1, fullName: 'tim/a', installationId: 1 },
+      createdAt: Timestamp.now(),
+      ...extra,
+    });
+  const machineOf = async (id: string) =>
+    ((await db.doc(`jobs/${id}`).get()).get('machineId') as string | undefined) ?? null;
+  const startDaemon = async (c: Credentials) => {
+    const d = new Daemon({
+      creds: c,
+      runners: runners(),
+      log: () => undefined,
+      handler: async (ctx) => {
+        await db.doc(`jobs/${ctx.id}`).update({ status: 'completed' });
+      },
+    });
+    daemons.push(d);
+    await d.start();
+    return d;
+  };
+  const tokens = async () => {
+    const owner = await memberIdToken();
+    await db.doc('users/uid-dev2').set({ githubUserId: '2002', githubLogin: 'dev2' });
+    await db.doc('members/3003').set({ githubLogin: 'dev3', role: 'member', level: 'mid' });
+    await db.doc('members/1001').set({ githubLogin: 'admin1', role: 'admin', level: 'senior' });
+    return {
+      owner,
+      other: await idTokenFor('uid-dev3', { cj: 'member', cjGh: '3003' }),
+      admin: await idTokenFor('uid-admin1', { cj: 'admin', cjGh: '1001' }),
+    };
+  };
+
+  it('hanya pemilik atau admin yang bisa menyalakan/mematikan; personalFor = id GitHub pemilik', async () => {
+    const t = await tokens();
+    const c = await register(); // didaftarkan uid-dev2
+    const ref = db.doc(`machines/${c.machineId}`);
+    expect((await callFn('setMachinePersonal', { machineId: c.machineId, personal: true }, t.other)).ok).toBe(false);
+    expect((await ref.get()).get('personalFor') ?? null).toBe(null);
+    expect((await callFn('setMachinePersonal', { machineId: c.machineId, personal: 'ya' }, t.owner)).ok).toBe(false);
+    const on = await callFn<{ personalFor: string }>(
+      'setMachinePersonal',
+      { machineId: c.machineId, personal: true },
+      t.owner,
+    );
+    expect(on.ok, JSON.stringify(on.error)).toBe(true);
+    expect((await ref.get()).get('personalFor')).toBe('2002');
+    // admin boleh mematikan mesin pribadi orang lain
+    expect((await callFn('setMachinePersonal', { machineId: c.machineId, personal: false }, t.admin)).ok).toBe(true);
+    expect((await ref.get()).get('personalFor')).toBe(null);
+    // admin menyalakan → tetap pribadi untuk PEMILIK mesin, bukan untuk admin
+    expect((await callFn('setMachinePersonal', { machineId: c.machineId, personal: true }, t.admin)).ok).toBe(true);
+    expect((await ref.get()).get('personalFor')).toBe('2002');
+    const audit = await db.collection('auditLog').where('target', '==', c.machineId).get();
+    expect(
+      audit.docs
+        .map((d) => String(d.get('action')))
+        .filter((a) => a.startsWith('machine.personal.'))
+        .sort(),
+    ).toEqual(['machine.personal.off', 'machine.personal.on', 'machine.personal.on']);
+  });
+
+  it('mesin pribadi hanya mengambil job pemiliknya (lebih dulu); job orang lain ke mesin bersama; pribadi mati → bersama menyusul', async () => {
+    const t = await tokens();
+    const pribadi = await register();
+    const bersama = await register();
+    expect((await callFn('setMachinePersonal', { machineId: pribadi.machineId, personal: true }, t.owner)).ok).toBe(
+      true,
+    );
+    const dPribadi = await startDaemon(pribadi);
+
+    // job orang lain dan job tanpa peminta: mesin pribadi tidak menyentuhnya walau ia satu-satunya yang online
+    await queued('lain', { requesterId: '3003' });
+    await queued('tim');
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await machineOf('lain')).toBe(null);
+    expect(await machineOf('tim')).toBe(null);
+
+    const dBersama = await startDaemon(bersama);
+    await waitUntil(async () => (await machineOf('lain')) !== null && (await machineOf('tim')) !== null);
+    expect(await machineOf('lain')).toBe(bersama.machineId);
+    expect(await machineOf('tim')).toBe(bersama.machineId);
+
+    // job pemilik: mesin pribadinya yang mengambil, mesin bersama menahan diri selama jeda pemilik
+    const route = { machineOrder: [pribadi.machineId, bersama.machineId], ownerMachines: [pribadi.machineId] };
+    await queued('punyaku', { requesterId: '2002', ...route, ownerHoldMs: 60_000 });
+    await waitUntil(async () => (await machineOf('punyaku')) !== null);
+    expect(await machineOf('punyaku')).toBe(pribadi.machineId);
+
+    // mesin pribadi mati → mesin bersama mengambil job pemilik setelah jeda, bukan langsung
+    await dPribadi.stop();
+    const t0 = Date.now();
+    await queued('punyaku2', { requesterId: '2002', ...route, ownerHoldMs: 2000 });
+    await waitUntil(async () => (await machineOf('punyaku2')) !== null);
+    expect(await machineOf('punyaku2')).toBe(bersama.machineId);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1500);
+    await dBersama.stop();
+  });
+
+  it('mode berubah dari dashboard → berlaku tanpa restart', async () => {
+    const t = await tokens();
+    const c = await register();
+    const d = await startDaemon(c);
+    expect((await callFn('setMachinePersonal', { machineId: c.machineId, personal: true }, t.owner)).ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 800));
+    await queued('lain2', { requesterId: '3003' });
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await machineOf('lain2')).toBe(null);
+    // dimatikan → job yang menunggu langsung diambil
+    expect((await callFn('setMachinePersonal', { machineId: c.machineId, personal: false }, t.owner)).ok).toBe(true);
+    await waitUntil(async () => (await machineOf('lain2')) !== null);
+    expect(await machineOf('lain2')).toBe(c.machineId);
+    await d.stop();
+  });
+});
+
 describe('pembaruan mandiri dari rilis daemon', () => {
   const A = 'a'.repeat(40);
   const B = 'b'.repeat(40);

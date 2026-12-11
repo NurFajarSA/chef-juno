@@ -1,5 +1,13 @@
 import { FieldValue, Timestamp, type DocumentReference } from 'firebase-admin/firestore';
-import { DEFAULT_SETTINGS, PROMPT_KEYS, machineClaimOrder, machineStatus, type JobConfig } from '@chefjuno/shared';
+import {
+  DEFAULT_SETTINGS,
+  PROMPT_KEYS,
+  jobRouting,
+  machineMayTakeJob,
+  machineStatus,
+  type JobConfig,
+  type JobRouting,
+} from '@chefjuno/shared';
 import { db } from './admin.js';
 import { offlineAfterMs } from './params.js';
 import { activeSkillVersions } from './skills.js';
@@ -40,10 +48,12 @@ export async function activePromptVersions(): Promise<{ persona: number; review:
   return out as { persona: number; review: number } & Record<string, number>;
 }
 
-export async function anyMachineOnline(nowMs = Date.now()): Promise<boolean> {
+/** Ada mesin online yang boleh mengerjakan job peminta ini? Mesin pribadi orang lain tidak dihitung. */
+export async function anyMachineOnline(requesterId: string | null = null, nowMs = Date.now()): Promise<boolean> {
   const snap = await db().collection('machines').where('revoked', '==', false).get();
   return snap.docs.some((d) => {
     const m = d.data();
+    if (!machineMayTakeJob({ personalFor: personalForOf(m) }, { requesterId: requesterId ?? undefined })) return false;
     const st = machineStatus(
       {
         revoked: m.revoked,
@@ -58,13 +68,18 @@ export async function anyMachineOnline(nowMs = Date.now()): Promise<boolean> {
   });
 }
 
+function personalForOf(m: Record<string, unknown>): string | null {
+  return typeof m.personalFor === 'string' && m.personalFor ? m.personalFor : null;
+}
+
 /**
- * Urutan mesin untuk job baru (prioritas dari halaman Mesin; yang online & longgar lebih dulu). Daemon memakainya
- * untuk memberi mesin yang lebih utama kesempatan pertama mengambil job (lihat `claimDelayMs`).
+ * Rute mesin untuk job baru (prioritas dari halaman Mesin; yang online & longgar lebih dulu; mesin pribadi peminta di
+ * depan, mesin pribadi orang lain tidak ikut). Daemon memakainya untuk memberi mesin yang lebih utama kesempatan
+ * pertama mengambil job (lihat `claimDelayMs`).
  */
-export async function machineOrderNow(nowMs = Date.now()): Promise<string[]> {
+export async function machineRoutingNow(requesterId: string | null, nowMs = Date.now()): Promise<JobRouting> {
   const snap = await db().collection('machines').where('revoked', '==', false).get();
-  return machineClaimOrder(
+  return jobRouting(
     snap.docs.map((d) => {
       const m = d.data();
       return {
@@ -75,8 +90,10 @@ export async function machineOrderNow(nowMs = Date.now()): Promise<string[]> {
         concurrency: m.concurrency,
         priority: typeof m.priority === 'number' ? m.priority : null,
         createdAtMs: m.createdAt?.toMillis?.() ?? null,
+        personalFor: personalForOf(m),
       };
     }),
+    requesterId,
     nowMs,
     offlineAfterMs(),
   );
@@ -88,11 +105,15 @@ export interface RepoRef {
   installationId: number;
 }
 
-/** Buat job baru (status queued) dengan versi prompt & config yang dipin (§12.4). */
+/**
+ * Buat job baru (status queued) dengan versi prompt & config yang dipin (§12.4). `requesterId` = id user GitHub yang
+ * meminta (review dari `lapor @chefjuno`, uji aplikasi mewarisi dari review-nya); tanpa itu job hanya untuk mesin bersama.
+ */
 export async function createJob(
-  data: Record<string, unknown> & { type: string; repo: RepoRef },
+  data: Record<string, unknown> & { type: string; repo: RepoRef; requesterId?: string | null },
 ): Promise<DocumentReference> {
   const ref = db().collection('jobs').doc();
+  const requesterId = typeof data.requesterId === 'string' && data.requesterId ? data.requesterId : null;
   await ref.set({
     status: 'queued',
     attempts: 0,
@@ -100,11 +121,12 @@ export async function createJob(
     promptVersions: await activePromptVersions(),
     skillVersions: await activeSkillVersions(),
     config: await jobConfig(),
-    machineOrder: await machineOrderNow(),
+    ...(await machineRoutingNow(requesterId)),
     github: {},
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
     ...data,
+    requesterId,
   });
   return ref;
 }

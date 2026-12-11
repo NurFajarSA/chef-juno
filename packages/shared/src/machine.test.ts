@@ -3,9 +3,12 @@ import { CODE_ALPHABET, OFFLINE_AFTER_MS } from './constants.js';
 import {
   CLAIM_STEP_MS,
   MACHINE_STATUS_LABEL,
+  PERSONAL_HOLD_MS,
   REGISTRATION_CODE_RE,
   claimDelayMs,
+  jobRouting,
   machineClaimOrder,
+  machineMayTakeJob,
   machineStatus,
   normalizeRegistrationCode,
 } from './machine.js';
@@ -148,5 +151,69 @@ describe('prioritas mesin', () => {
     expect(claimDelayMs({ machineOrder: ['a', 'b'], createdAtMs: now, attempts: 1 }, 'b', now)).toBe(0);
     expect(claimDelayMs({ machineOrder: ['a', 'b'], createdAtMs: null }, 'b', now)).toBe(0);
     expect(claimDelayMs({ machineOrder: 'a,b', createdAtMs: now }, 'b', now)).toBe(0);
+  });
+});
+
+describe('mesin pribadi', () => {
+  const now = 1_800_000_000_000;
+  const on = { lastSeenAtMs: now, currentJobIds: [] as string[], concurrency: 1 };
+
+  it('mesin pribadi hanya mengambil job yang diminta pemiliknya; mesin bersama mengambil semua', () => {
+    const mine = { personalFor: '111' };
+    expect(machineMayTakeJob(mine, { requesterId: '111' })).toBe(true);
+    expect(machineMayTakeJob(mine, { requesterId: '222' })).toBe(false);
+    // job tanpa peminta (indeks, rapor, umpan balik, job lama) bukan untuk mesin pribadi
+    expect(machineMayTakeJob(mine, {})).toBe(false);
+    expect(machineMayTakeJob(mine, { requesterId: 111 })).toBe(false);
+    expect(machineMayTakeJob({}, { requesterId: '222' })).toBe(true);
+    expect(machineMayTakeJob({ personalFor: null }, {})).toBe(true);
+    expect(machineMayTakeJob({ personalFor: '' }, {})).toBe(true);
+  });
+
+  it('job peminta: mesin pribadinya yang hidup di depan, mesin pribadi orang lain tidak ikut', () => {
+    const r = jobRouting(
+      [
+        { id: 'shared1', ...on, priority: 0 },
+        { id: 'shared2', ...on, priority: 1 },
+        { id: 'mineBusy', ...on, currentJobIds: ['j'], personalFor: '111', priority: 5 },
+        { id: 'mineOff', lastSeenAtMs: now - 91_000, personalFor: '111' },
+        { id: 'other', ...on, personalFor: '222', priority: 0 },
+      ],
+      '111',
+      now,
+    );
+    expect(r).toEqual({
+      machineOrder: ['mineBusy', 'shared1', 'shared2'],
+      ownerMachines: ['mineBusy'],
+      ownerHoldMs: PERSONAL_HOLD_MS,
+    });
+    expect(PERSONAL_HOLD_MS).toBe(180_000);
+  });
+
+  it('peminta tanpa mesin pribadi yang hidup → urutan bersama biasa tanpa jeda tambahan', () => {
+    const machines = [
+      { id: 'shared1', ...on },
+      { id: 'mineOff', lastSeenAtMs: now - 91_000, personalFor: '111' },
+      { id: 'other', ...on, personalFor: '222' },
+    ];
+    expect(jobRouting(machines, '111', now)).toEqual({ machineOrder: ['shared1'], ownerMachines: [], ownerHoldMs: 0 });
+    expect(jobRouting(machines, null, now)).toEqual({ machineOrder: ['shared1'], ownerMachines: [], ownerHoldMs: 0 });
+  });
+
+  it('mesin pribadi peminta langsung; mesin bersama menunggu jeda pemilik + urutannya sendiri', () => {
+    const job = {
+      machineOrder: ['mine', 'shared1', 'shared2'],
+      ownerMachines: ['mine'],
+      ownerHoldMs: PERSONAL_HOLD_MS,
+      createdAtMs: now,
+      attempts: 0,
+    };
+    expect(claimDelayMs(job, 'mine', now)).toBe(0);
+    expect(claimDelayMs(job, 'shared1', now)).toBe(PERSONAL_HOLD_MS);
+    expect(claimDelayMs(job, 'shared2', now)).toBe(PERSONAL_HOLD_MS + CLAIM_STEP_MS);
+    expect(claimDelayMs(job, 'baru', now)).toBe(PERSONAL_HOLD_MS);
+    expect(claimDelayMs(job, 'shared1', now + PERSONAL_HOLD_MS)).toBe(0);
+    // lease habis → siapa saja yang boleh, langsung
+    expect(claimDelayMs({ ...job, attempts: 1 }, 'shared1', now)).toBe(0);
   });
 });

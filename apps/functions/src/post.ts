@@ -361,6 +361,13 @@ export async function postReview(ref: DocumentReference, job: Job, gh?: GH) {
   if (appPending) {
     const appJob = await createJob({
       type: 'app-verify',
+      // uji aplikasi milik peminta review yang sama → mesin pribadinya yang mengerjakan
+      requesterId:
+        typeof job.requesterId === 'string' && job.requesterId
+          ? job.requesterId
+          : job.trigger?.userId != null
+            ? String(job.trigger.userId)
+            : null,
       repo: job.repo,
       pr: job.pr,
       parentJobId: ref.id,

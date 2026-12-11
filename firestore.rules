@@ -28,6 +28,12 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/members/$(request.auth.token.cjGh)).data.role == 'admin';
     }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    // mesin pribadi (personalFor = id user GitHub pemilik) hanya boleh mengambil job yang diminta pemiliknya
+    function mayTakeJob(job) {
+      return machineDoc().data.get('personalFor', null) == null
+        || machineDoc().data.get('personalFor', null) == ''
+        || job.get('requesterId', null) == machineDoc().data.get('personalFor', null);
+    }
 
     // ---------- koleksi yang dibaca anggota, ditulis hanya oleh Functions ----------
     match /members/{id} {
@@ -130,7 +136,7 @@ service cloud.firestore {
 
     match /machines/{id} {
       allow read: if isMember() || (activeMachine() && id == machineId());
-      // heartbeat oleh mesin itu sendiri, field terbatas
+      // heartbeat oleh mesin itu sendiri, field terbatas. personalFor (mesin pribadi) hanya lewat callable setMachinePersonal
       allow update: if (activeMachine() && id == machineId()
         && changed().hasOnly(['lastSeenAt', 'agents', 'currentJobIds', 'daemonVersion', 'daemonCommit', 'update', 'platform']))
         // admin mengatur kapasitas job sekaligus (1–4) per mesin
@@ -166,6 +172,7 @@ service cloud.firestore {
       allow update: if activeMachine() && (
         // claim: queued → claimed
         (resource.data.status == 'queued'
+          && mayTakeJob(resource.data)
           && request.resource.data.status == 'claimed'
           && request.resource.data.machineId == machineId()
           && request.resource.data.attempts == resource.data.get('attempts', 0) + 1

@@ -48,6 +48,10 @@ describe('alur review end-to-end (emulator + GitHub palsu + fake agent)', () => 
     expect(job.data.config.maxInlineComments).toBe(10);
     // urutan prioritas mesin dipin saat job dibuat (belum ada mesin → kosong)
     expect(job.data.machineOrder).toEqual([]);
+    // peminta (id user GitHub) dicatat → mesin pribadinya bisa mengerjakan; tidak ada mesin pribadi hidup → tanpa jeda
+    expect(job.data.requesterId).toMatch(/^\d+$/);
+    expect(job.data.ownerMachines).toEqual([]);
+    expect(job.data.ownerHoldMs).toBe(0);
     expect(job.data.pr.headSha).toBe(h.repo.headSha);
     expect(h.mock.issueComments.some((c) => c.body.includes('Belum ada mesin reviewer yang online'))).toBe(true);
     expect(h.mock.reactions.some((x) => x.content === 'eyes')).toBe(true);
